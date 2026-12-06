@@ -20,26 +20,28 @@ def log_slope(values):
     logged = [math.log1p(max(0, value)) for value in values]
     center = (len(logged) - 1) / 2
     denominator = sum((index - center) ** 2 for index in range(len(logged)))
-    return sum((index - center) * value for index, value in enumerate(logged)) / denominator
+    return sum(
+        (index - center) * value for index, value in enumerate(logged)
+    ) / denominator
 
 
 def features(game):
     daily = active_visits(game)
-    count = len(daily)
-    if not count:
+    if not daily:
         daily = [0]
-        count = 1
 
-    recent = daily[-min(7, count):]
-    prior_length = min(7, max(1, count // 2))
+    recent = daily[-7:]
+    prior_length = min(7, max(1, len(daily) // 2))
     prior = daily[:-prior_length]
     baseline = statistics.median(prior) if prior else statistics.median(daily)
-    recent_average = sum(daily[-3:]) / min(3, count)
+    recent_average = statistics.fmean(daily[-3:])
 
     breadth = sum(value > 1.2 * (baseline + 1) for value in recent) / len(recent)
-    changes = daily[-8:]
-    rising_days = sum(current > previous for previous, current in zip(changes, changes[1:]))
-    rising_share = rising_days / max(1, len(changes) - 1)
+    rising_window = daily[-8:]
+    rising_pairs = sum(
+        later > earlier for earlier, later in zip(rising_window, rising_window[1:])
+    )
+    rising_share = rising_pairs / max(1, len(rising_window) - 1)
 
     visits = max(0, int(game.get("visits", 0)))
     favorites = max(0, int(game.get("favorites", 0)))
@@ -66,7 +68,9 @@ def platform_drift(games):
     ]
     if len(established) < 8:
         return None
-    return statistics.median(log_slope(active_visits(game)[-7:]) for game in established)
+    return statistics.median(
+        log_slope(active_visits(game)[-7:]) for game in established
+    )
 
 
 def shortlist_size(drift, eligible_count):
@@ -92,17 +96,30 @@ def ranked_games(games):
     deviations = [statistics.pstdev(column) for column in columns]
 
     scores = []
-    for game, row in zip(eligible, rows):
+    for row in rows:
         score = 0.0
-        for weight, value, average, deviation in zip(WEIGHTS, row, means, deviations):
+        for weight, value, average, deviation in zip(
+            WEIGHTS, row, means, deviations
+        ):
             if deviation > 1e-9:
-                score += weight * max(-3.0, min(3.0, (value - average) / deviation))
+                z_score = max(-3.0, min(3.0, (value - average) / deviation))
+                score += weight * z_score
         scores.append(score)
 
     drift = platform_drift(games)
     count = shortlist_size(drift, len(eligible))
     order = sorted(range(len(eligible)), key=lambda index: scores[index], reverse=True)
-    return [eligible[index]["id"] for index in order[:count]]
+    ranked = [eligible[index]["id"] for index in order[:count]]
+    eligible_ids = {game["id"] for game in eligible}
+    validated = []
+    seen = set()
+    for game_id in ranked:
+        if game_id in eligible_ids and game_id not in seen:
+            validated.append(game_id)
+            seen.add(game_id)
+        if len(validated) == 10:
+            break
+    return validated
 
 
 def main():
@@ -122,7 +139,9 @@ def main():
     snapshot = json.loads(input_path.read_text(encoding="utf-8"))
     answer = {"ranked": ranked_games(snapshot.get("games", []))}
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(answer, separators=(",", ":")), encoding="utf-8")
+    output_path.write_text(
+        json.dumps(answer, separators=(",", ":")), encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":
